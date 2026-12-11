@@ -1,0 +1,110 @@
+name: piliplus-bin
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_aur_push:
+        description: Push current package state to AUR even when no update is detected
+        required: false
+        default: false
+        type: boolean
+  repository_dispatch:
+    types: [upstream_release]
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aur-autoupdate
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Arch tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends makepkg zstd jq
+
+          if command -v updpkgsums >/dev/null 2>&1; then
+            echo "updpkgsums already present: $(command -v updpkgsums)"
+            exit 0
+          fi
+
+          if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+            echo "Refusing to unpack pacman-contrib into / outside GitHub Actions." >&2
+            exit 1
+          fi
+
+          ver="$(curl -fsSL https://archlinux.org/packages/extra/x86_64/pacman-contrib/json/ | jq -r '.pkgver + "-" + .pkgrel')"
+          curl -fsSL -o pacman-contrib.pkg.tar.zst \
+            "https://geo.mirror.pkgbuild.com/extra/os/x86_64/pacman-contrib-${ver}-x86_64.pkg.tar.zst"
+          sudo tar -xf pacman-contrib.pkg.tar.zst -C /
+          updpkgsums --version
+
+      - name: Update package
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/ci_update_package.sh \
+            piliplus-bin bggRGjQaUbCoE/PiliPlus '^PiliPlus_linux_.*_amd64\.tar\.gz$'
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Detect changes
+        id: detect
+        run: |
+          if git diff --quiet -- piliplus-bin; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit changes
+        if: steps.detect.outputs.changed == 'true'
+        run: |
+          git add piliplus-bin
+          ver=$(grep -E '^pkgver=' piliplus-bin/PKGBUILD | cut -d= -f2)
+          git commit -m "Update piliplus-bin to ${ver}"
+
+      - name: Push back to GitHub
+        if: steps.detect.outputs.changed == 'true'
+        run: |
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          git push origin HEAD:${GITHUB_REF_NAME}
+
+      - name: Push to AUR
+        if: steps.detect.outputs.changed == 'true' || inputs.force_aur_push == true
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${AUR_SSH_PRIVATE_KEY}" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY not set; skipping AUR push."
+            exit 0
+          fi
+          AUR_REPO="aur@aur.archlinux.org:piliplus-bin.git" \
+            bash scripts/aur_push_aur.sh piliplus-bin master
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## piliplus-bin"
+            echo ""
+            echo "- pkgver: $(grep -E '^pkgver=' piliplus-bin/PKGBUILD | cut -d= -f2)"
+            echo "- changed: ${{ steps.detect.outputs.changed }}"
+            if [[ "${{ inputs.force_aur_push }}" == "true" ]]; then
+              echo "- force_aur_push: true"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

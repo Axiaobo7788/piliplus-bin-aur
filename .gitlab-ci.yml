@@ -28,7 +28,8 @@ aur_autoupdate:
     - chmod +x scripts/*.sh scripts/*.py
     - |
       set -euo pipefail
-      bash scripts/ci_update_packages.sh
+      bash scripts/ci_update_package.sh piliplus-bin bggRGjQaUbCoE/PiliPlus '^PiliPlus_linux_.*_amd64\.tar\.gz$'
+      bash scripts/ci_update_package.sh pilinara-bin Starfallan/PiliNara '^PiliNara_linux_.*_amd64\.tar\.gz$'
       if git diff --quiet -- piliplus-bin pilinara-bin; then
         echo "No update needed."
         exit 0
