@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
 set -euo pipefail
 
 package_dir="${1:-.}"
@@ -54,20 +55,26 @@ pushd "$tmp_worktree" >/dev/null
 
 git rm -r --ignore-unmatch . >/dev/null 2>&1 || true
 
-for f in PKGBUILD .SRCINFO .gitignore; do
+repo_root="$(git -C "$package_dir_abs" rev-parse --show-toplevel)"
+rel_pkg="${package_dir_abs#"$repo_root"/}"
+
+for f in PKGBUILD .SRCINFO .gitignore LICENSE; do
   # Prefer the current working tree content (what CI just generated).
   if [[ -f "$package_dir_abs/$f" ]]; then
     cp -f "$package_dir_abs/$f" "$f"
     continue
   fi
 
-  # Fallback: read from a git ref if the file isn't present on disk.
-  if git -C "$package_dir_abs" cat-file -e "${src_ref}:${f}" 2>/dev/null; then
-    git -C "$package_dir_abs" show "${src_ref}:${f}" > "$f"
+  # Fallback: read from the repository root; package files live in a
+  # subdirectory. LICENSE is intentionally package-local: the AUR repo must
+  # get the 0BSD copy from the package directory, never the GPL-3.0
+  # repository license.
+  if git -C "$repo_root" cat-file -e "${src_ref}:${rel_pkg}/${f}" 2>/dev/null; then
+    git -C "$repo_root" show "${src_ref}:${rel_pkg}/${f}" > "$f"
   fi
 done
 
-git add PKGBUILD .SRCINFO .gitignore || true
+git add PKGBUILD .SRCINFO .gitignore LICENSE || true
 
 ver="$(grep -E '^pkgver=' PKGBUILD 2>/dev/null | cut -d= -f2 || true)"
 if [[ -n "$ver" ]]; then
