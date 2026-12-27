@@ -46,15 +46,17 @@ jobs:
               piliplus-bin bggRGjQaUbCoE/PiliPlus '^PiliPlus_linux_.*_amd64\.tar\.gz$'
           chown -R root:root piliplus-bin
 
-      - name: Configure git identity
+      - name: Configure git
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Detect changes
         id: detect
         run: |
-          if git diff --quiet -- piliplus-bin; then
+          status="$(git status --porcelain -- piliplus-bin)"
+          if [ -z "$status" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
