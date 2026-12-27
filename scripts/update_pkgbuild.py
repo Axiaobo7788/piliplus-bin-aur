@@ -25,7 +25,10 @@ import urllib.request
 
 UA = "aur-autoupdate/1.0"
 RELEASES_URL = "https://api.github.com/repos/{repo}/releases?per_page=20"
-DEFAULT_EXCLUDE_REGEX = r"(?i)(?:^|[-._])(?:pre|alpha|beta|rc)(?:\d|$)"
+DEFAULT_EXCLUDE_REGEX = ""
+PRERELEASE_HYPHEN_RE = re.compile(
+    r"-(?=(?:pre|alpha|beta|rc)(?:\d|$))", re.IGNORECASE
+)
 INVALID_PKGVER_RE = re.compile(r"[:/\-\s]")
 
 
@@ -112,6 +115,25 @@ def update_pkgrel(rel: int | str | None = None) -> None:
     )
     open("PKGBUILD", "w", encoding="utf-8").write(updated)
     print(f"pkgrel updated to {rel}")
+
+
+def tag_to_pkgver(tag: str) -> str:
+    """Convert an upstream tag into an Arch-compatible pkgver.
+
+    Strips a leading 'v' and removes the hyphen before pre-release tags
+    (e.g. '2.2.2-pre2' -> '2.2.2pre2') so vercmp orders 2.2.2pre2 < 2.2.2
+    without needing an epoch bump when the final release ships.
+    """
+    ver = tag[1:] if tag.startswith("v") else tag
+    return PRERELEASE_HYPHEN_RE.sub("", ver)
+
+
+def update_tag(tag: str) -> None:
+    """Update _tag=... in PKGBUILD if present."""
+    for line in edit_file("PKGBUILD"):
+        if line.startswith("_tag="):
+            line = f"_tag={tag}"
+        print(line)
 
 
 def update_source_url(asset_url: str) -> None:
@@ -243,7 +265,7 @@ def main() -> int:
         exclude_regex=args.exclude_regex,
         allow_prerelease=args.allow_prerelease,
     )
-    newver = tag[1:] if tag.startswith("v") else tag
+    newver = tag_to_pkgver(tag)
     if INVALID_PKGVER_RE.search(newver):
         print(
             f"ERROR: derived pkgver {newver!r} (from tag {tag!r}) contains characters forbidden by makepkg",
@@ -275,15 +297,17 @@ def main() -> int:
     if rc == 0:
         if current_source_url() != asset_url:
             print("Same version, but source URL changed; refreshing source and bumping pkgrel")
+            update_tag(tag)
             update_source_url(asset_url)
             update_pkgrel()
         else:
             print("No upstream update.")
         return 0
 
+    update_tag(tag)
     update_pkgver_and_pkgrel(newver)
     update_source_url(asset_url)
-    print(f"Updated pkgver: {oldver} -> {newver}")
+    print(f"Updated pkgver: {oldver} -> {newver} (tag: {tag})")
     return 0
 
 

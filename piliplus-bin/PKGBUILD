@@ -5,6 +5,7 @@
 pkgname=piliplus-bin
 _pkgname=piliplus
 pkgver=2.2.1
+_tag=2.2.1
 pkgrel=1
 url="https://github.com/bggRGjQaUbCoE/PiliPlus"
 pkgdesc="A Bilibili third-party client built with Flutter. | 使用Flutter开发的BiliBili第三方客户端"
@@ -14,7 +15,7 @@ depends=('gtk3' 'mpv' 'webkit2gtk-4.1')
 provides=('piliplus')
 conflicts=('piliplus' 'piliplus-git')
 source_x86_64=("https://github.com/bggRGjQaUbCoE/PiliPlus/releases/download/2.2.1/PiliPlus_linux_2.2.1%2B5655_amd64.tar.gz"
-               "com.example.piliplus-${pkgver}.desktop::https://raw.githubusercontent.com/bggRGjQaUbCoE/PiliPlus/${pkgver}/assets/linux/com.example.piliplus.desktop")
+               "com.example.piliplus-${pkgver}.desktop::https://raw.githubusercontent.com/bggRGjQaUbCoE/PiliPlus/${_tag}/assets/linux/com.example.piliplus.desktop")
 
 options=('!debug' '!strip')
 
