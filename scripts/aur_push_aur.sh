@@ -9,18 +9,19 @@ src_ref="${3:-HEAD}"
 : "${AUR_REPO:?Set AUR_REPO, e.g. aur@aur.archlinux.org:piliplus-bin.git}"
 : "${AUR_SSH_PRIVATE_KEY:?Set AUR_SSH_PRIVATE_KEY (private key contents)}"
 
-mkdir -p ~/.ssh
-chmod 700 ~/.ssh
+ssh_dir="${HOME}/.ssh"
+mkdir -p "$ssh_dir"
+chmod 700 "$ssh_dir"
 
-echo "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
-chmod 600 ~/.ssh/aur
+printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "${ssh_dir}/aur"
+chmod 600 "${ssh_dir}/aur"
 
 # Pin official aur.archlinux.org ED25519 host key (avoids flaky ssh-keyscan in containers).
 printf '%s\n' \
   'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' \
-  >> ~/.ssh/known_hosts
+  >> "${ssh_dir}/known_hosts"
 
-export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+export GIT_SSH_COMMAND="ssh -i ${ssh_dir}/aur -o UserKnownHostsFile=${ssh_dir}/known_hosts -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 
 package_dir_abs="$(cd "$package_dir" && pwd)"
 
