@@ -15,8 +15,10 @@ chmod 700 ~/.ssh
 echo "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
 chmod 600 ~/.ssh/aur
 
-# Preload host key to avoid interactive prompt.
-ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+# Pin official aur.archlinux.org ED25519 host key (avoids flaky ssh-keyscan in containers).
+printf '%s\n' \
+  'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' \
+  >> ~/.ssh/known_hosts
 
 export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 
@@ -48,7 +50,7 @@ git fetch -q aur "$branch" || true
 if git show-ref --verify --quiet "refs/remotes/aur/${branch}"; then
   git worktree add -f -b "$tmp_branch" "$tmp_worktree" "aur/${branch}"
 else
-  git worktree add -f --orphan "$tmp_branch" "$tmp_worktree"
+  git worktree add --orphan -b "$tmp_branch" "$tmp_worktree"
 fi
 
 pushd "$tmp_worktree" >/dev/null
