@@ -8,11 +8,12 @@ edit_file(). Version comparison uses Arch's vercmp (same libalpm semantics as
 pyalpm.vercmp in lilac), and we intentionally do not use nvchecker or
 lilac.yaml.
 
-Usage: update_pkgbuild.py <package_dir> <upstream_repo> <asset_regex>
+Usage: update_pkgbuild.py [--exclude-regex REGEX] <package_dir> <upstream_repo> <asset_regex>
 """
 
 from __future__ import annotations
 
+import argparse
 import fileinput
 import json
 import os
@@ -23,7 +24,9 @@ import time
 import urllib.request
 
 UA = "aur-autoupdate/1.0"
-RELEASE_URL = "https://api.github.com/repos/{repo}/releases/latest"
+RELEASES_URL = "https://api.github.com/repos/{repo}/releases?per_page=20"
+DEFAULT_EXCLUDE_REGEX = r"(?i)(?:^|[-._])(?:pre|alpha|beta|rc)(?:\d|$)"
+INVALID_PKGVER_RE = re.compile(r"[:/\-\s]")
 
 
 def _bash(command: str) -> str:
@@ -74,8 +77,8 @@ def edit_file(filename: str):
 def update_pkgver_and_pkgrel(newver: str) -> None:
     """Ported from lilac2/api.py::update_pkgver_and_pkgrel.
 
-    updpkgsums is deliberately not run here; the caller runs it in the Arch
-    container after all textual edits are done.
+    updpkgsums is deliberately not run here; the caller runs it after all
+    textual edits are done.
     """
     pkgver, pkgrel = get_pkgver_and_pkgrel()
     assert pkgver is not None and pkgrel is not None
@@ -148,9 +151,9 @@ def vercmp(a: str, b: str) -> int:
         return (a > b) - (a < b)
 
 
-def fetch_release(repo: str) -> dict:
+def fetch_releases(repo: str) -> list[dict]:
     request = urllib.request.Request(
-        RELEASE_URL.format(repo=repo),
+        RELEASES_URL.format(repo=repo),
         headers={"User-Agent": UA, "Accept": "application/vnd.github+json"},
     )
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
@@ -160,39 +163,90 @@ def fetch_release(repo: str) -> dict:
     for _ in range(3):
         try:
             with urllib.request.urlopen(request, timeout=30) as resp:
-                return json.load(resp)
+                data = json.load(resp)
+                if not isinstance(data, list):
+                    raise ValueError(f"Unexpected releases payload: {type(data).__name__}")
+                return data
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             time.sleep(3)
     raise SystemExit(f"Failed to query GitHub Releases for {repo}: {last_error}")
 
 
+def select_release(
+    releases: list[dict],
+    asset_regex: str,
+    exclude_regex: str,
+    allow_prerelease: bool,
+) -> tuple[str, str]:
+    exclude_re = re.compile(exclude_regex) if exclude_regex else None
+    asset_re = re.compile(asset_regex)
+
+    for release in releases:
+        tag = release.get("tag_name") or ""
+        if not tag:
+            continue
+        if release.get("draft"):
+            print(f"Skip draft release: {tag}")
+            continue
+        if not allow_prerelease and release.get("prerelease"):
+            print(f"Skip prerelease: {tag}")
+            continue
+        if exclude_re and exclude_re.search(tag):
+            print(f"Skip excluded tag: {tag}")
+            continue
+
+        asset_url = ""
+        for asset in release.get("assets") or []:
+            if asset_re.search(asset.get("name") or ""):
+                asset_url = asset.get("browser_download_url") or ""
+                break
+        if not asset_url:
+            print(f"Skip release without matching asset ({asset_regex}): {tag}")
+            continue
+
+        return tag, asset_url
+
+    raise SystemExit(
+        f"ERROR: no eligible release with asset matching {asset_regex!r}"
+    )
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Update a -bin PKGBUILD from an upstream GitHub release."
+    )
+    parser.add_argument(
+        "--exclude-regex",
+        default=DEFAULT_EXCLUDE_REGEX,
+        help="Regex of release tags to ignore (empty string disables filtering).",
+    )
+    parser.add_argument(
+        "--allow-prerelease",
+        action="store_true",
+        help="Include GitHub releases marked as prerelease.",
+    )
+    parser.add_argument("package_dir")
+    parser.add_argument("upstream_repo")
+    parser.add_argument("asset_regex")
+    return parser.parse_args(argv)
+
+
 def main() -> int:
-    if len(sys.argv) != 4:
-        print(
-            "Usage: update_pkgbuild.py <package_dir> <upstream_repo> <asset_regex>",
-            file=sys.stderr,
-        )
-        return 2
+    args = parse_args(sys.argv[1:])
+    os.chdir(args.package_dir)
 
-    package_dir, repo, asset_regex = sys.argv[1], sys.argv[2], sys.argv[3]
-    os.chdir(package_dir)
-
-    release = fetch_release(repo)
-    tag = release.get("tag_name") or ""
-    if not tag:
-        print(f"ERROR: no tag_name in latest release of {repo}", file=sys.stderr)
-        return 1
+    releases = fetch_releases(args.upstream_repo)
+    tag, asset_url = select_release(
+        releases,
+        asset_regex=args.asset_regex,
+        exclude_regex=args.exclude_regex,
+        allow_prerelease=args.allow_prerelease,
+    )
     newver = tag[1:] if tag.startswith("v") else tag
-
-    asset_url = ""
-    for asset in release.get("assets") or []:
-        if re.search(asset_regex, asset.get("name") or ""):
-            asset_url = asset.get("browser_download_url") or ""
-            break
-    if not asset_url:
+    if INVALID_PKGVER_RE.search(newver):
         print(
-            f"ERROR: no asset matching {asset_regex!r} in {repo} {tag}",
+            f"ERROR: derived pkgver {newver!r} (from tag {tag!r}) contains characters forbidden by makepkg",
             file=sys.stderr,
         )
         return 1
@@ -209,8 +263,8 @@ def main() -> int:
     else:
         cmp_new, cmp_old = newver, oldver
 
-    print(f"Upstream repo: {repo}")
-    print(f"Upstream latest tag: {tag}")
+    print(f"Upstream repo: {args.upstream_repo}")
+    print(f"Selected release tag: {tag}")
     print(f"Current pkgver: {oldver} (epoch: {epoch or 'none'})")
     print(f"Using asset: {asset_url}")
 

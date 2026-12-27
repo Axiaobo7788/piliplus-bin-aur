@@ -2,14 +2,8 @@ name: pilinara-bin
 
 on:
   workflow_dispatch:
-    inputs:
-      force_aur_push:
-        description: Push current package state to AUR even when no update is detected
-        required: false
-        default: false
-        type: boolean
   repository_dispatch:
-    types: [upstream_release]
+    types: [pilinara-bin, upstream_release]
   schedule:
     - cron: "30 */6 * * *"
 
@@ -17,45 +11,40 @@ permissions:
   contents: write
 
 concurrency:
-  group: aur-autoupdate
+  group: aur-autoupdate-pilinara-bin
   cancel-in-progress: false
 
 jobs:
   update:
+    if: >-
+      github.event_name != 'repository_dispatch' ||
+      github.event.action == 'pilinara-bin' ||
+      github.event.client_payload.package == '' ||
+      github.event.client_payload.package == 'pilinara-bin'
     runs-on: ubuntu-latest
+    container:
+      image: archlinux:base
     steps:
+      - name: Install Arch tools
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel pacman-contrib python git openssh
+          id -u builder >/dev/null 2>&1 || useradd -m builder
+
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Install Arch tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends makepkg zstd jq
-
-          if command -v updpkgsums >/dev/null 2>&1; then
-            echo "updpkgsums already present: $(command -v updpkgsums)"
-            exit 0
-          fi
-
-          if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
-            echo "Refusing to unpack pacman-contrib into / outside GitHub Actions." >&2
-            exit 1
-          fi
-
-          ver="$(curl -fsSL https://archlinux.org/packages/extra/x86_64/pacman-contrib/json/ | jq -r '.pkgver + "-" + .pkgrel')"
-          curl -fsSL -o pacman-contrib.pkg.tar.zst \
-            "https://geo.mirror.pkgbuild.com/extra/os/x86_64/pacman-contrib-${ver}-x86_64.pkg.tar.zst"
-          sudo tar -xf pacman-contrib.pkg.tar.zst -C /
-          updpkgsums --version
-
       - name: Update package
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          bash scripts/ci_update_package.sh \
-            pilinara-bin Starfallan/PiliNara '^PiliNara_linux_.*_amd64\.tar\.gz$'
+          chown -R builder:builder pilinara-bin
+          sudo -u builder --preserve-env=GITHUB_TOKEN \
+            bash scripts/ci_update_package.sh \
+              pilinara-bin Starfallan/PiliNara '^PiliNara_linux_.*_amd64\.tar\.gz$'
+          chown -R root:root pilinara-bin
 
       - name: Configure git identity
         run: |
@@ -81,11 +70,18 @@ jobs:
       - name: Push back to GitHub
         if: steps.detect.outputs.changed == 'true'
         run: |
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
-          git push origin HEAD:${GITHUB_REF_NAME}
+          for attempt in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              exit 0
+            fi
+            echo "Push attempt ${attempt} failed; retrying..." >&2
+            sleep 2
+          done
+          exit 1
 
       - name: Push to AUR
-        if: steps.detect.outputs.changed == 'true' || inputs.force_aur_push == true
+        if: steps.detect.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
@@ -104,7 +100,4 @@ jobs:
             echo ""
             echo "- pkgver: $(grep -E '^pkgver=' pilinara-bin/PKGBUILD | cut -d= -f2)"
             echo "- changed: ${{ steps.detect.outputs.changed }}"
-            if [[ "${{ inputs.force_aur_push }}" == "true" ]]; then
-              echo "- force_aur_push: true"
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
